@@ -391,6 +391,9 @@ async def recommend_with_restaurants(
     lat: float                = Query(...),
     lng: float                 = Query(...),
     occasion: Optional[str]    = Query(None),
+    cuisine: Optional[str]     = Query(None),
+    veg_only: bool             = Query(False),
+    q: Optional[str]           = Query(None),
     n: int                     = Query(10, ge=1, le=20),
     current_user: Optional[dict] = Depends(get_optional_current_user),
 ):
@@ -399,6 +402,7 @@ async def recommend_with_restaurants(
     joined through restaurant_menu_items so every restaurant only shows
     dishes actually on its menu (with real per-restaurant prices) and no
     restaurant is ever repeated. Works for both authenticated and guest users.
+    Supports optional cuisine, veg_only, and search query (q) filtering.
     """
     await ensure_dishes_loaded()
 
@@ -408,10 +412,12 @@ async def recommend_with_restaurants(
     food_graph, _profile, context, user = await _fetch_user_and_context(
         token, user_id, lat, lng, occasion
     )
+    if veg_only:
+        user["is_vegetarian"] = True
     recently_shown    = await get_recently_shown(user_id) if user_id else set()
     dish_interactions = await get_dish_interactions(user_id) if user_id else {}
 
-    pool_size = min(max(n * 5, 60), len(ranker_module.DISH_CANDIDATES) or 60)
+    pool_size = min(max(n * 8, 120), len(ranker_module.DISH_CANDIDATES) or 120)
     all_recs = await run_in_threadpool(
         get_recommendations,
         user, context, food_graph, n=pool_size,
@@ -419,6 +425,19 @@ async def recommend_with_restaurants(
         recently_shown=recently_shown,
         dish_interactions=dish_interactions,
     )
+
+    if veg_only:
+        all_recs = [r for r in all_recs if r.get("is_veg") is True]
+    if cuisine:
+        c_low = cuisine.lower().strip()
+        all_recs = [r for r in all_recs if (r.get("cuisine_type") or "").lower() == c_low]
+    if q:
+        q_low = q.lower().strip()
+        # Keep all recs if user might be searching by restaurant name; we'll filter after join
+        matching_dish_recs = [r for r in all_recs if q_low in (r.get("dish_name") or "").lower()]
+    else:
+        q_low = None
+        matching_dish_recs = all_recs
 
     dish_names = [r["dish_name"] for r in all_recs if r.get("dish_name")]
     rec_by_dish = {r["dish_name"]: r for r in all_recs if r.get("dish_name")}
@@ -556,6 +575,12 @@ async def recommend_with_restaurants(
 
     # Sort unique restaurants by best dish score blended with proximity
     unique_restaurants = list(restaurant_map.values())
+    if q_low:
+        unique_restaurants = [
+            r for r in unique_restaurants
+            if q_low in (r.get("name") or "").lower()
+            or any(q_low in (d.get("dish_name") or "").lower() for d in r.get("dishes", []))
+        ]
     for r in unique_restaurants:
         r["dishes"].sort(key=lambda d: d.get("score", 0.0), reverse=True)
     unique_restaurants.sort(

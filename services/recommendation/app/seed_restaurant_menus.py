@@ -49,7 +49,7 @@ DEFAULT_MULTIPLIER = 1.0
 
 MIN_ITEMS_PER_RESTAURANT = 12
 MAX_ITEMS_PER_RESTAURANT = 20
-CROSS_CUISINE_BLEED = 0.20       # fraction of items pulled from non-matching cuisines
+CROSS_CUISINE_BLEED = 0.0       # strict cuisine matching — no random cross-cuisine bleed
 UNAVAILABLE_PROBABILITY = 0.05
 PRICE_JITTER = 0.15              # ±15%
 
