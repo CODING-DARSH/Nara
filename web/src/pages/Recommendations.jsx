@@ -1,6 +1,6 @@
 // NARA — Editorial Discover Page (Restaurant Cards with Plates & GI Meters)
 import { useState, useEffect, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { recommendations } from "../services/api";
 import { useFoodGraphVersion } from "../context/AppContext";
 import { formatDishName, cuisineImage } from "../utils/cuisine";
@@ -121,13 +121,28 @@ function RestaurantCard({ restaurant, topDishes, index, onClick }) {
 
 export default function Recommendations() {
   const navigate     = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const graphVersion = useFoodGraphVersion();
   const [occasion,  setOccasion]  = useState(null);
+  const [cuisine,   setCuisine]   = useState(() => searchParams.get("cuisine") || null);
+  const [vegOnly,   setVegOnly]   = useState(false);
+  const [search,    setSearch]    = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
   const [data,      setData]      = useState(null);
   const [loading,   setLoading]   = useState(true);
   const [location,  setLocation]  = useState(null);
   const [locState,  setLocState]  = useState("pending");
   const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    const paramC = searchParams.get("cuisine") || null;
+    if (paramC !== cuisine) setCuisine(paramC);
+  }, [searchParams]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(search.trim()), 250);
+    return () => clearTimeout(t);
+  }, [search]);
 
   useEffect(() => {
     if (!navigator.geolocation) {
@@ -153,7 +168,8 @@ export default function Recommendations() {
     setLoading(true);
     try {
       const result = await recommendations.getWithRestaurants(
-        location.lat, location.lng, occasion, 20
+        location.lat, location.lng, occasion, 20,
+        { cuisine, vegOnly, q: debouncedQ }
       );
       if (!isCancelled()) setData(result);
     } catch {
@@ -161,7 +177,7 @@ export default function Recommendations() {
     } finally {
       if (!isCancelled()) setLoading(false);
     }
-  }, [occasion, location, locState]);
+  }, [occasion, cuisine, vegOnly, debouncedQ, location, locState]);
 
   useEffect(() => {
     if (locState === "pending") return;
@@ -206,6 +222,54 @@ export default function Recommendations() {
         >
           ↻ Refresh
         </button>
+      </div>
+
+      {/* Search + Veg-Only + Cuisine Filter Bar */}
+      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center", marginBottom: "16px" }}>
+        <div style={{ flex: "1 1 240px", display: "flex", alignItems: "center", gap: "8px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "100px", padding: "9px 16px" }}>
+          <span style={{ fontSize: "14px", color: "var(--text-secondary)" }}>🔍</span>
+          <input
+            style={{ flex: 1, fontSize: "13px" }}
+            placeholder="Search restaurants or dishes..."
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+          />
+          {search && (
+            <button onClick={() => setSearch("")} style={{ fontSize: "12px", color: "var(--text-secondary)" }}>✕</button>
+          )}
+        </div>
+
+        <button
+          onClick={() => setVegOnly(v => !v)}
+          style={{
+            display: "inline-flex", alignItems: "center", gap: "8px",
+            padding: "9px 16px", borderRadius: "100px",
+            background: vegOnly ? "var(--brand-soft)" : "var(--surface)",
+            border: `1px solid ${vegOnly ? "var(--botanical)" : "var(--border)"}`,
+            color: vegOnly ? "var(--botanical)" : "var(--ink)",
+            fontSize: "13px", fontWeight: 600,
+          }}
+        >
+          <span className="veg-indicator veg" />
+          Veg only
+        </button>
+
+        {cuisine && (
+          <button
+            onClick={() => {
+              setCuisine(null);
+              setSearchParams({});
+            }}
+            style={{
+              display: "inline-flex", alignItems: "center", gap: "6px",
+              padding: "9px 14px", borderRadius: "100px",
+              background: "var(--ink)", color: "var(--surface)",
+              fontSize: "12px", fontWeight: 600, textTransform: "capitalize",
+            }}
+          >
+            {cuisine.replace(/_/g, " ")} ✕
+          </button>
+        )}
       </div>
 
       {/* Food-app occasion pill tabs */}

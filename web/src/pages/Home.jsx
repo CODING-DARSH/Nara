@@ -222,7 +222,7 @@ export default function Home() {
           {CRAVING_STRIP.map(c => (
             <button
               key={c.id}
-              onClick={() => navigate("/recommendations")}
+              onClick={() => navigate(`/recommendations?cuisine=${encodeURIComponent(c.id)}`)}
               style={{
                 display: "flex", flexDirection: "column", alignItems: "center", gap: "8px",
                 flexShrink: 0, cursor: "pointer",

@@ -127,9 +127,12 @@ export const recommendations = {
     });
   },
 
-  getWithRestaurants: (lat, lng, occasion, n = 10) => {
+  getWithRestaurants: (lat, lng, occasion, n = 10, filters = {}) => {
     const params = new URLSearchParams({ n, lat, lng });
     if (occasion) params.append("occasion", occasion);
+    if (filters.cuisine) params.append("cuisine", filters.cuisine);
+    if (filters.vegOnly) params.append("veg_only", "true");
+    if (filters.q) params.append("q", filters.q);
     return request(`${BASE.recommendation}/v1/recommend/with-restaurants?${params}`, {
       headers: authHeaders(),
     });

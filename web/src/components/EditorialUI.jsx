@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { cuisineEmoji, cuisineGradient, cuisineImage, formatDishName } from "../utils/cuisine";
+import { cuisineEmoji, cuisineGradient, dishImage, formatDishName } from "../utils/cuisine";
 
 export function DishPlate({ name, cuisine, imageUrl, size = 48 }) {
   const [imgErr, setImgErr] = useState(false);
-  const src = imageUrl || cuisineImage(cuisine);
+  const src = imageUrl || dishImage(name, cuisine);
   return (
     <div
       className="dish-plate"

@@ -1,7 +1,8 @@
 // NARA — Profile Page
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { user, auth } from "../services/api";
+import { user, auth, orders as ordersApi } from "../services/api";
+import { formatDishName } from "../utils/cuisine";
 
 function Row({ label, value, onEdit }) {
   return (
@@ -28,14 +29,20 @@ function Row({ label, value, onEdit }) {
 export default function Profile() {
   const navigate  = useNavigate();
   const [profile, setProfile] = useState(null);
+  const [orderHistory, setOrderHistory] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const email = localStorage.getItem("nara_email") || "";
 
   useEffect(() => {
-    user.getHealthProfile()
-      .then(setProfile)
-      .catch(() => setProfile(null))
+    Promise.allSettled([
+      user.getHealthProfile(),
+      ordersApi.history(),
+    ])
+      .then(([pRes, oRes]) => {
+        setProfile(pRes.status === "fulfilled" ? pRes.value : null);
+        setOrderHistory(oRes.status === "fulfilled" ? (oRes.value?.orders || []) : []);
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -154,6 +161,45 @@ export default function Profile() {
             <span className="spinner" />
           </div>
         )}
+
+        {/* Recent Orders */}
+        <div style={{ fontSize: "11px", color: "var(--text-secondary)", fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: "8px", marginTop: "8px" }}>
+          Recent Orders ({orderHistory.length})
+        </div>
+        <div className="card" style={{ marginBottom: "20px" }}>
+          {orderHistory.length === 0 ? (
+            <div style={{ fontSize: "13px", color: "var(--text-secondary)", padding: "8px 0" }}>
+              No orders placed yet.
+            </div>
+          ) : (
+            orderHistory.slice(0, 6).map((o, idx) => (
+              <div
+                key={o.id || idx}
+                style={{
+                  display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px",
+                  padding: "12px 0", borderBottom: idx < Math.min(orderHistory.length, 6) - 1 ? "1px solid var(--border)" : "none",
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: "13px", fontWeight: 600 }}>
+                    {(o.items || []).map(i => `${formatDishName(i.dish_name)} ×${i.quantity}`).join(", ") || "Order"}
+                  </div>
+                  <div className="micro-label" style={{ marginTop: "2px" }}>
+                    {o.placed_at ? new Date(o.placed_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "Placed"}
+                  </div>
+                </div>
+                {o.restaurant_id && (
+                  <button
+                    onClick={() => navigate(`/restaurant/${o.restaurant_id}`)}
+                    style={{ fontSize: "12px", fontWeight: 600, color: "var(--botanical)", flexShrink: 0 }}
+                  >
+                    Reorder →
+                  </button>
+                )}
+              </div>
+            ))
+          )}
+        </div>
 
         {/* Settings */}
         <div style={{ fontSize: "11px", color: "var(--text-secondary)", fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: "4px", marginTop: "8px" }}>

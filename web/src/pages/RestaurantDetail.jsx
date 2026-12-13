@@ -141,6 +141,8 @@ export default function RestaurantDetail() {
   const [checkingOut,   setCheckingOut]   = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
   const [checkoutDone,  setCheckoutDone]  = useState(false);
+  const [vegOnly,       setVegOnly]       = useState(false);
+  const [menuQuery,     setMenuQuery]     = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -236,10 +238,15 @@ export default function RestaurantDetail() {
 
   const restaurant = menuData?.restaurant || navRestaurant;
   const menu       = menuData?.menu || [];
+  const filteredMenu = menu.filter(d => {
+    if (vegOnly && d.is_veg === false) return false;
+    if (menuQuery.trim() && !formatDishName(d.dish_name).toLowerCase().includes(menuQuery.trim().toLowerCase())) return false;
+    return true;
+  });
 
-  const bestForYou = menu.filter(d => d.health_compliant);
-  const secondThought = menu.filter(d => !d.health_compliant);
-  const fitPct = menu.length > 0 ? Math.round((bestForYou.length / menu.length) * 100) : 0;
+  const bestForYou = filteredMenu.filter(d => d.health_compliant);
+  const secondThought = filteredMenu.filter(d => !d.health_compliant);
+  const fitPct = menu.length > 0 ? Math.round((menu.filter(d => d.health_compliant).length / menu.length) * 100) : 0;
 
   const cartEntries = menu.filter(d => (cartItems[d.dish_name] || 0) > 0);
   const cartCount   = Object.values(cartItems).reduce((a, b) => a + b, 0);
@@ -335,6 +342,36 @@ export default function RestaurantDetail() {
           </button>
         </div>
       )}
+
+      {/* Menu Search + Veg Only Filter */}
+      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center", marginBottom: "22px" }}>
+        <div style={{ flex: "1 1 220px", display: "flex", alignItems: "center", gap: "8px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "100px", padding: "8px 14px" }}>
+          <span style={{ fontSize: "13px", color: "var(--text-secondary)" }}>🔍</span>
+          <input
+            style={{ flex: 1, fontSize: "13px" }}
+            placeholder="Search menu..."
+            value={menuQuery}
+            onChange={e => setMenuQuery(e.target.value)}
+          />
+          {menuQuery && (
+            <button onClick={() => setMenuQuery("")} style={{ fontSize: "12px", color: "var(--text-secondary)" }}>✕</button>
+          )}
+        </div>
+        <button
+          onClick={() => setVegOnly(v => !v)}
+          style={{
+            display: "inline-flex", alignItems: "center", gap: "8px",
+            padding: "8px 14px", borderRadius: "100px",
+            background: vegOnly ? "var(--brand-soft)" : "var(--surface)",
+            border: `1px solid ${vegOnly ? "var(--botanical)" : "var(--border)"}`,
+            color: vegOnly ? "var(--botanical)" : "var(--ink)",
+            fontSize: "12px", fontWeight: 600,
+          }}
+        >
+          <span className="veg-indicator veg" />
+          Veg only
+        </button>
+      </div>
 
       {/* 2-Column Menu + Order Ticket */}
       <div className="grid-menu-ticket">
