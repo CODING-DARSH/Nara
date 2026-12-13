@@ -53,6 +53,7 @@ services:
       REDIS_URL: ${REDIS_URL}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY}
       JWT_ALGORITHM: HS256
+      ML_INFERENCE_URL: ${ML_INFERENCE_URL:-http://ml-inference-service:8004}
       ENVIRONMENT: development
     ports:
       - "8002:8002"
@@ -75,10 +76,7 @@ services:
       REDIS_URL: ${REDIS_URL}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY}
       JWT_ALGORITHM: HS256
-      MINIO_ENDPOINT: ${MINIO_ENDPOINT}
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
-      MINIO_SECURE: ${MINIO_SECURE}
+      ML_INFERENCE_URL: ${ML_INFERENCE_URL:-http://ml-inference-service:8004}
       ENVIRONMENT: development
     ports:
       - "8003:8003"
@@ -143,35 +141,6 @@ services:
       - nara-net
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8005/health"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-
-  conversation-service:
-    build:
-      context: ./services/conversation
-      dockerfile: Dockerfile
-    container_name: nara-conversation
-    restart: unless-stopped
-    environment:
-      NEON_DATABASE_URL: ${NEON_DATABASE_URL}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
-      JWT_ALGORITHM: HS256
-      USER_INTELLIGENCE_URL: ${USER_INTELLIGENCE_URL}
-      RECOMMENDATION_URL: ${RECOMMENDATION_URL}
-      ML_INFERENCE_URL: ${ML_INFERENCE_URL}
-      INTENT_MODEL: typeform/distilbert-base-uncased-mnli
-      NER_MODEL: en_core_web_sm
-      RESPONSE_MODEL: template
-      ENVIRONMENT: development
-    ports:
-      - "8006:8006"
-    networks:
-      - nara-net
-    depends_on:
-      - recommendation-service
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8006/health"]
       interval: 15s
       timeout: 5s
       retries: 5

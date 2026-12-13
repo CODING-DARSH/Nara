@@ -2,7 +2,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +11,6 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.kafka import emit
 from app.core.security import decode_access_token
-from app.core.storage import upload_photo, generate_presigned_url
 from app.models.food_event import FoodEvent
 from app.schemas.ingestion import (
     TextLogRequest,
@@ -70,115 +70,34 @@ async def log_meal_text(
     await db.commit()
     await db.refresh(event)
 
-    # Emit to Kafka for async enrichment
-    await emit(
-        topic="food.events.raw",
-        payload={
-            "event_id": str(event.id),
-            "user_id": str(current_user_id),
-            "event_type": "manual_log",
-            "description": body.description,
-        },
-        key=str(current_user_id),  # partition by user_id
-    )
+    # Emit to Redis Streams for async enrichment; fall back to direct HTTP enrichment if Redis fails
+    enriched_via_stream = False
+    try:
+        await emit(
+            topic="food.events.raw",
+            payload={
+                "event_id": str(event.id),
+                "user_id": str(current_user_id),
+                "event_type": "manual_log",
+                "description": body.description,
+            },
+            key=str(current_user_id),  # partition by user_id
+        )
+        enriched_via_stream = True
+    except Exception:
+        pass
+
+    if not enriched_via_stream:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                await client.post(f"{settings.ml_inference_url}/v1/enrich/{event.id}")
+        except Exception:
+            pass
 
     return FoodEventResponse(
         event_id=event.id,
         status="pending",
         message="Meal logged. Analysing nutritional content...",
-        occurred_at=occurred_at,
-    )
-
-
-# ── PHOTO LOG ─────────────────────────────────────────────────
-
-@router.post("/photo", response_model=FoodEventResponse, status_code=status.HTTP_202_ACCEPTED)
-async def log_meal_photo(
-    current_user_id: CurrentUserId,
-    photo: UploadFile = File(...),
-    occasion: str = Form(default="lunch"),
-    location_type: str = Form(default="other"),
-    notes: str = Form(default=""),
-    occurred_at_str: Optional[str] = Form(default=None),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Log a meal by uploading a photo.
-    Photo → S3 → Kafka → Vision model → Nutrition lookup → Food graph update.
-    Returns 202 immediately.
-    """
-    # Validate file
-    if photo.content_type not in settings.allowed_photo_types:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid file type. Allowed: {settings.allowed_photo_types}"
-        )
-
-    file_bytes = await photo.read()
-    size_mb = len(file_bytes) / (1024 * 1024)
-    if size_mb > settings.max_photo_size_mb:
-        raise HTTPException(
-            status_code=400,
-            detail=f"File too large. Maximum size: {settings.max_photo_size_mb}MB"
-        )
-
-    # Parse occurred_at
-    if occurred_at_str:
-        try:
-            occurred_at = datetime.fromisoformat(occurred_at_str)
-        except ValueError:
-            occurred_at = datetime.now(timezone.utc)
-    else:
-        occurred_at = datetime.now(timezone.utc)
-
-    # Generate unique S3 key
-    event_id = uuid.uuid4()
-    ext = photo.filename.rsplit(".", 1)[-1] if "." in (photo.filename or "") else "jpg"
-    s3_key = f"{current_user_id}/{event_id}.{ext}"
-
-    # Upload to MinIO
-    try:
-        upload_photo(file_bytes, s3_key, photo.content_type)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Photo upload failed: {str(e)}")
-
-    # Create event record
-    event = FoodEvent(
-        id=event_id,
-        user_id=current_user_id,
-        event_type="photo_log",
-        occurred_at=occurred_at,
-        raw_input={
-            "s3_key": s3_key,
-            "original_filename": photo.filename,
-            "content_type": photo.content_type,
-            "size_bytes": len(file_bytes),
-        },
-        meal_context={
-            "occasion": occasion,
-            "location_type": location_type,
-            "notes": notes,
-        },
-        enrichment_status="pending",
-    )
-    db.add(event)
-    await db.commit()
-
-    # Emit to Kafka for vision inference
-    await emit(
-        topic="photo.upload.pending",
-        payload={
-            "event_id": str(event_id),
-            "user_id": str(current_user_id),
-            "s3_key": s3_key,
-        },
-        key=str(current_user_id),
-    )
-
-    return FoodEventResponse(
-        event_id=event_id,
-        status="pending",
-        message="Photo uploaded. Identifying dish and analysing nutrition...",
         occurred_at=occurred_at,
     )
 
@@ -212,16 +131,19 @@ async def log_meal_barcode(
     await db.commit()
     await db.refresh(event)
 
-    await emit(
-        topic="food.events.raw",
-        payload={
-            "event_id": str(event.id),
-            "user_id": str(current_user_id),
-            "event_type": "barcode_scan",
-            "barcode": body.barcode,
-        },
-        key=str(current_user_id),
-    )
+    try:
+        await emit(
+            topic="food.events.raw",
+            payload={
+                "event_id": str(event.id),
+                "user_id": str(current_user_id),
+                "event_type": "barcode_scan",
+                "barcode": body.barcode,
+            },
+            key=str(current_user_id),
+        )
+    except Exception:
+        pass
 
     return FoodEventResponse(
         event_id=event.id,

@@ -24,14 +24,15 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="NARA Ingestion Service",
     version="0.1.0",
-    description="Meal logging — text, photo, barcode, and order import",
+    description="Meal logging — text, barcode, and order import",
     lifespan=lifespan,
     docs_url="/docs" if settings.environment == "development" else None,
 )
 
+_cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if settings.environment == "development" else [],
+    allow_origins=_cors_origins or ["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -111,7 +111,6 @@ class MetricsStore:
         self.ner_latency = LatencyTracker("ner")
         self.lookup_latency = LatencyTracker("kb_lookup")
         self.estimator_latency = LatencyTracker("ingredient_estimator")
-        self.vision_latency = LatencyTracker("vision_api")
 
         # Rate trackers
         self.kb_hit_rate = RateTracker("kb_hit")
@@ -119,26 +118,22 @@ class MetricsStore:
 
         # Confidence trackers
         self.ner_confidence = ConfidenceTracker("ner_confidence")
-        self.vision_confidence = ConfidenceTracker("vision_confidence")
 
         # Event counters
         self.total_events_processed = 0
         self.total_events_failed = 0
-        self.total_photos_processed = 0
 
     def summary(self) -> dict:
         return {
             "events": {
                 "processed": self.total_events_processed,
                 "failed": self.total_events_failed,
-                "photos": self.total_photos_processed,
             },
             "latency_ms": {
                 "enrichment_e2e": self.enrichment_latency.stats(),
                 "ner": self.ner_latency.stats(),
                 "kb_lookup": self.lookup_latency.stats(),
                 "ingredient_estimator": self.estimator_latency.stats(),
-                "vision_api": self.vision_latency.stats(),
             },
             "rates": {
                 "kb_hit": self.kb_hit_rate.stats(),
@@ -146,7 +141,6 @@ class MetricsStore:
             },
             "confidence": {
                 "ner": self.ner_confidence.stats(),
-                "vision": self.vision_confidence.stats(),
             },
         }
 

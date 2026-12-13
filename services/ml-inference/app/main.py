@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
@@ -19,8 +20,7 @@ from app.core.database import check_db_connections, LocalSession
 from app.core.metrics import metrics
 from app.pipeline.food_ner import food_ner
 from app.pipeline.nutrition_lookup import nutrition_lookup
-from app.workers.enrichment_worker import run_enrichment_worker
-from app.workers.vision_worker import run_vision_worker
+from app.workers.enrichment_worker import run_enrichment_worker, process_event
 
 log = structlog.get_logger()
 settings = get_settings()
@@ -47,14 +47,10 @@ async def lifespan(app: FastAPI):
         spacy_model=settings.spacy_model,
     )
 
-    # Start Kafka workers as background tasks
+    # Start Redis Streams enrichment worker as background task
     _worker_tasks["enrichment"] = asyncio.create_task(
         run_enrichment_worker(),
         name="enrichment_worker",
-    )
-    _worker_tasks["vision"] = asyncio.create_task(
-        run_vision_worker(),
-        name="vision_worker",
     )
 
     log.info("ml_inference.workers_started")
@@ -75,6 +71,15 @@ app = FastAPI(
     version="0.1.0",
     description="Food enrichment pipeline — NER, KB lookup, ingredient estimation",
     lifespan=lifespan,
+)
+
+_cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins or ["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -203,3 +208,10 @@ async def test_lookup(body: dict):
             "nutrition": result.nutrition,
         }
     return {"found": False, "dish": dish, "note": "Will use ingredient estimator"}
+
+
+@app.post("/v1/enrich/{event_id}")
+async def enrich_event_sync(event_id: str):
+    """Direct HTTP enrichment endpoint (used as fallback when Redis Streams is unavailable)."""
+    await process_event(event_id=event_id, user_id="", redis=None)
+    return {"status": "done", "event_id": event_id}

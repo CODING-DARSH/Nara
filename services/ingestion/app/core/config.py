@@ -18,22 +18,13 @@ class Settings(BaseSettings):
     # JWT
     jwt_secret_key: str
     jwt_algorithm: str = "HS256"
-
-    # MinIO / S3
-    minio_endpoint: str = "localhost:9000"
-    minio_access_key: str
-    minio_secret_key: str
-    minio_secure: bool = False
-    photo_bucket: str = "nara-food-photos"
-    photo_processed_bucket: str = "nara-food-photos-processed"
-
-    # Upload limits
-    max_photo_size_mb: int = 10
-    allowed_photo_types: list = ["image/jpeg", "image/png", "image/webp"]
+    cors_origins: str = "*"
+    ml_inference_url: str = "http://ml-inference-service:8004"
 
     class Config:
         env_file = ".env"
         case_sensitive = False
+        extra = "ignore"
 
 
 @lru_cache()

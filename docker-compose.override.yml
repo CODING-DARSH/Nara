@@ -41,8 +41,3 @@ services:
     # Already had a volume mount for app/ in the base compose file —
     # just adding --reload here on top of it.
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8005", "--reload"]
-
-  conversation-service:
-    volumes:
-      - ./services/conversation/app:/app/app
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8006", "--reload"]

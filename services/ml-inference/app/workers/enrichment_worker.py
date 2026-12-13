@@ -118,14 +118,18 @@ async def process_event(event_id: str, user_id: str, redis: Redis):
         )
         await neon_db.commit()
 
-        # ── Publish to food.events.enriched ───────────────────
-        enriched_msg = {
-            "event_id": event_id,
-            "user_id": user_id,
-            "dish_name": nutrition_data["dish_name"],
-            "enriched_at": utcnow().isoformat(),
-        }
-        await redis_emit(redis, "food.events.enriched", enriched_msg)
+        # ── Publish to food.events.enriched (best-effort) ─────
+        if redis is not None:
+            enriched_msg = {
+                "event_id": event_id,
+                "user_id": user_id,
+                "dish_name": nutrition_data["dish_name"],
+                "enriched_at": utcnow().isoformat(),
+            }
+            try:
+                await redis_emit(redis, "food.events.enriched", enriched_msg)
+            except Exception:
+                pass
 
         metrics.total_events_processed += 1
         log.info(
@@ -159,10 +163,6 @@ async def _run_pipeline(event: FoodEvent) -> dict:
         description = ", ".join(
             item.get("name", "") for item in items if item.get("name")
         )
-    elif event_type == "photo_log":
-        # Photo events are handled by vision worker separately
-        # If we get here it means vision worker hasn't processed it yet
-        description = raw_input.get("description", "food photo")
     elif event_type == "barcode_scan":
         description = raw_input.get("product_name", raw_input.get("description", ""))
     else:

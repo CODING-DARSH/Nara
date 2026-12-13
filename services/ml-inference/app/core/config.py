@@ -23,19 +23,7 @@ class Settings(BaseSettings):
     # ── Redis (cache + streams, replaces Kafka) ────────────────
     redis_url: str
     kafka_consumer_group_enrichment: str = "ml-enrichment-workers"
-    kafka_consumer_group_vision: str = "ml-vision-workers"
-
-    # ── Claude Vision API ─────────────────────────────────────
-    anthropic_api_key: str = ""
-    vision_model: str = "claude-opus-4-5-20251101"
-    vision_confidence_threshold: float = 0.4   # below this → flag for review
-
-    # ── MinIO ─────────────────────────────────────────────────
-    minio_endpoint: str = "minio:9000"
-    minio_access_key: str = "nara_minio"
-    minio_secret_key: str = "nara_minio_secret"
-    minio_secure: bool = False
-    minio_bucket_raw: str = "nara-food-photos-raw"
+    cors_origins: str = "*"
 
     # ── NER ───────────────────────────────────────────────────
     spacy_model: str = "en_core_web_sm"
