@@ -47,20 +47,12 @@ export default function Register() {
   }
 
   return (
-    <div
-      style={{
-        minHeight:      "100dvh",
-        display:        "flex",
-        flexDirection:  "column",
-        justifyContent: "center",
-        padding:        "0 24px",
-      }}
-    >
-      <div style={{ marginBottom: "48px" }}>
-        <div style={{ fontSize: "42px", fontWeight: "800", letterSpacing: "-0.04em" }}>
-          NARA
+    <div className="auth-shell">
+      <div style={{ marginBottom: "40px" }}>
+        <div className="font-serif" style={{ fontSize: "42px", fontWeight: 600, fontStyle: "italic", letterSpacing: "-0.03em", lineHeight: 1 }}>
+          nara<span style={{ color: "var(--saffron)" }}>.</span>
         </div>
-        <div style={{ fontSize: "15px", color: "var(--text-secondary)", marginTop: "8px" }}>
+        <div className="font-serif" style={{ fontSize: "15px", fontStyle: "italic", color: "var(--text-secondary)", marginTop: "8px" }}>
           Create your account
         </div>
       </div>

@@ -61,9 +61,10 @@ export default function LogMeal() {
 
   return (
     <div className="page">
-      <div style={{ padding: "56px 24px 0" }}>
-        <h1 style={{ fontSize: "28px", fontWeight: "800", letterSpacing: "-0.03em", marginBottom: "24px" }}>
-          Log a meal
+      <div style={{ maxWidth: "680px" }}>
+        <div className="micro-label" style={{ marginBottom: "6px" }}>MEAL JOURNAL</div>
+        <h1 className="font-serif" style={{ fontSize: "34px", fontWeight: 400, marginBottom: "24px" }}>
+          Log a <em>meal</em>
         </h1>
 
         <form onSubmit={handleSubmit}>

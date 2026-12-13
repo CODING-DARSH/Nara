@@ -197,9 +197,11 @@ export default function Onboarding() {
     <div
       style={{
         minHeight:     "100dvh",
+        maxWidth:      "540px",
+        margin:        "0 auto",
         display:       "flex",
         flexDirection: "column",
-        padding:       "60px 24px 40px",
+        padding:       "36px 24px 32px",
         position:      "relative",
       }}
     >

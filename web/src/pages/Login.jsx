@@ -28,37 +28,32 @@ export default function Login() {
   }
 
   return (
-    <div
-      style={{
-        minHeight:      "100dvh",
-        display:        "flex",
-        flexDirection:  "column",
-        justifyContent: "center",
-        padding:        "0 24px",
-        background:     "var(--bg)",
-      }}
-    >
+    <div className="auth-shell">
       {/* Logo */}
-      <div style={{ marginBottom: "48px" }}>
+      <div style={{ marginBottom: "40px" }}>
         <div
+          className="font-serif"
           style={{
             fontSize:      "42px",
-            fontWeight:    "800",
-            letterSpacing: "-0.04em",
-            color:         "var(--text-primary)",
+            fontWeight:    600,
+            fontStyle:     "italic",
+            letterSpacing: "-0.03em",
+            color:         "var(--ink)",
             lineHeight:    1,
           }}
         >
-          NARA
+          nara<span style={{ color: "var(--saffron)" }}>.</span>
         </div>
         <div
+          className="font-serif"
           style={{
             fontSize:  "15px",
+            fontStyle: "italic",
             color:     "var(--text-secondary)",
             marginTop: "8px",
           }}
         >
-          Your personal food intelligence
+          Eat well, without the arithmetic.
         </div>
       </div>
 

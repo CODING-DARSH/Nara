@@ -2,12 +2,11 @@
 // All backend calls in one place
 
 const BASE = {
-  auth:           "http://localhost:8001",
-  userIntel:      "http://localhost:8002",
-  ingestion:      "http://localhost:8003",
-  mlInference:    "http://localhost:8004",
-  recommendation: "http://localhost:8005",
-  conversation:   "http://localhost:8006",
+  auth:           import.meta.env.VITE_AUTH_URL           || "http://localhost:8001",
+  userIntel:      import.meta.env.VITE_USER_INTEL_URL     || "http://localhost:8002",
+  ingestion:      import.meta.env.VITE_INGESTION_URL      || "http://localhost:8003",
+  mlInference:    import.meta.env.VITE_ML_INFERENCE_URL   || "http://localhost:8004",
+  recommendation: import.meta.env.VITE_RECOMMENDATION_URL || "http://localhost:8005",
 };
 
 function getToken() {
@@ -15,9 +14,10 @@ function getToken() {
 }
 
 function authHeaders() {
+  const token = getToken();
   return {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${getToken()}`,
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 }
 
@@ -25,8 +25,11 @@ async function request(url, options = {}) {
   const res = await fetch(url, options);
   if (res.status === 401) {
     localStorage.removeItem("nara_token");
-    window.location.href = "/login";
-    return null;
+    if (getToken()) {
+      window.location.href = "/login";
+      return null;
+    }
+    throw new Error("Please sign in to continue");
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -206,16 +209,6 @@ export const orders = {
 
   history: () =>
     request(`${BASE.recommendation}/v1/orders/history`, { headers: authHeaders() }),
-};
-
-// ── Conversation ───────────────────────────────────────────────
-export const conversation = {
-  chat: (message, sessionId) =>
-    request(`${BASE.conversation}/v1/chat/`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify({ message, session_id: sessionId }),
-    }),
 };
 
 // ── ML Inference ───────────────────────────────────────────────

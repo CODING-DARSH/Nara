@@ -93,7 +93,20 @@ export default function Profile() {
               <Row label="Height"        value={profile?.height_cm ? `${profile.height_cm} cm` : null} />
               <Row label="BMI"           value={bmi} />
               <Row label="Activity"      value={profile?.activity_level?.replace(/_/g, " ")} />
-              <Row label="Fitness Goal"  value={profile?.nutritional_goals?.fitness_goal?.replace(/_/g, " ")} />
+              <Row
+                label="Calorie Target"
+                value={
+                  profile?.nutritional_goals?.max_calories
+                    ? `≤ ${profile.nutritional_goals.max_calories} kcal`
+                    : profile?.nutritional_goals?.min_calories
+                    ? `≥ ${profile.nutritional_goals.min_calories} kcal`
+                    : null
+                }
+              />
+              <Row
+                label="Protein Target"
+                value={profile?.nutritional_goals?.target_protein_g ? `${profile.nutritional_goals.target_protein_g} g` : null}
+              />
             </div>
 
             {conditions.length > 0 && (
