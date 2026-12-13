@@ -12,8 +12,9 @@ RUN pip install --no-cache-dir -r requirements-base.txt
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Application code
+# Application code + lightweight trained models
 COPY app/ ./app/
+COPY models/ ./models/
 
 EXPOSE 8005
 
