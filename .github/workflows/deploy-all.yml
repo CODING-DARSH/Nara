@@ -1,0 +1,59 @@
+name: Deploy All Services (Render + Vercel)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  trigger-deploys:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render Deploy Hooks (all 5 services)
+        env:
+          RENDER_HOOK_AUTH: ${{ secrets.RENDER_HOOK_AUTH }}
+          RENDER_HOOK_USER_INTEL: ${{ secrets.RENDER_HOOK_USER_INTEL }}
+          RENDER_HOOK_INGESTION: ${{ secrets.RENDER_HOOK_INGESTION }}
+          RENDER_HOOK_ML_INFERENCE: ${{ secrets.RENDER_HOOK_ML_INFERENCE }}
+          RENDER_HOOK_RECOMMENDATION: ${{ secrets.RENDER_HOOK_RECOMMENDATION }}
+        run: |
+          trigger() {
+            local name="$1"
+            local url="$2"
+            if [ -n "$url" ]; then
+              echo "Triggering Render deploy for $name..."
+              curl -fsSL -X POST "$url" && echo " -> $name triggered"
+            else
+              echo "Skipping $name (secret not set)"
+            fi
+          }
+          trigger "nara-auth" "$RENDER_HOOK_AUTH"
+          trigger "nara-user-intelligence" "$RENDER_HOOK_USER_INTEL"
+          trigger "nara-ingestion" "$RENDER_HOOK_INGESTION"
+          trigger "nara-ml-inference" "$RENDER_HOOK_ML_INFERENCE"
+          trigger "nara-recommendation" "$RENDER_HOOK_RECOMMENDATION"
+
+      - name: Trigger Vercel Deploy Hook (nara-blue)
+        env:
+          VERCEL_DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+        run: |
+          if [ -n "$VERCEL_DEPLOY_HOOK" ]; then
+            echo "Triggering Vercel deploy for nara-blue.vercel.app..."
+            curl -fsSL -X POST "$VERCEL_DEPLOY_HOOK" && echo " -> Vercel triggered"
+          else
+            echo "Skipping Vercel (VERCEL_DEPLOY_HOOK secret not set)"
+          fi
+
+      - name: Wake & check all 5 Render services + Vercel
+        run: |
+          for url in \
+            "https://nara-auth.onrender.com/health" \
+            "https://nara-user-intelligence.onrender.com/health" \
+            "https://nara-ingestion.onrender.com/health" \
+            "https://nara-ml-inference.onrender.com/health" \
+            "https://nara-recommendation.onrender.com/health" \
+            "https://nara-blue.vercel.app/"
+          do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 "$url" || echo "000")
+            echo "$url -> HTTP $code"
+          done
