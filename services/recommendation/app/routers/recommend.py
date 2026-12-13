@@ -11,6 +11,7 @@ Fixes applied:
      recommendations with nearby restaurants matched by cuisine_type,
      using the existing PostGIS-backed restaurants table.
 """
+import asyncio
 import json
 import logging
 import uuid
@@ -26,7 +27,7 @@ from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.core.database import LocalSession
-from app.core.security import get_current_user
+from app.core.security import get_current_user, get_optional_current_user
 from app.core.model_loader import model_store
 from app.core.redis import (
     get_cached_recommendations, set_cached_recommendations,
@@ -201,45 +202,57 @@ def _build_user(profile: dict, user_id: str, food_graph: dict | None = None) -> 
     }
 
 
+async def _fetch_user_and_context(
+    token: Optional[str],
+    user_id: Optional[str],
+    lat: Optional[float],
+    lng: Optional[float],
+    occasion: Optional[str],
+) -> tuple[dict, dict, dict, dict]:
+    """Fetch food_graph and health_profile concurrently (or return guest defaults when unauthenticated)."""
+    now = datetime.now()
+    if not token or not user_id:
+        context = _build_context(now, lat, lng, occasion, None)
+        user = _build_user({}, "guest", {})
+        return {}, {}, context, user
+
+    food_graph, profile = await asyncio.gather(
+        fetch_food_graph(token),
+        fetch_user_profile(token),
+    )
+    context = _build_context(now, lat, lng, occasion, profile)
+    user = _build_user(profile, user_id, food_graph)
+    return food_graph, profile, context, user
+
+
 @router.get("/")
 async def recommend(
     lat: Optional[float]      = Query(None, description="User latitude"),
     lng: Optional[float]      = Query(None, description="User longitude"),
     occasion: Optional[str]   = Query(None, description="breakfast/lunch/snack/dinner — when set, filtering is STRICT"),
     n: int                    = Query(10, ge=1, le=20),
-    debug: bool               = Query(False, description="Include per-model standalone/ensemble breakdown "
-                                                            "(reorder, cold-start, occasion detection, ranker, "
-                                                            "health) in each dish's _models field. Bypasses the "
-                                                            "recs cache in both directions — never read from it, "
-                                                            "never written to it — since this response shape is "
-                                                            "heavier than what the cache is meant to hold and "
-                                                            "callers of debug=True want a fresh computation anyway."),
-    current_user: dict        = Depends(get_current_user),
-    credentials               = Depends(bearer),
+    debug: bool               = Query(False),
+    current_user: Optional[dict] = Depends(get_optional_current_user),
 ):
     await ensure_dishes_loaded()
 
-    user_id = current_user["user_id"]
-    token   = credentials.credentials
+    user_id = current_user["user_id"] if current_user else None
+    token   = current_user.get("token") if current_user else None
 
     now         = datetime.now()
-    hour_bucket = now.hour  # cache granularity — a request 3 min apart in the
-                             # same hour/occasion reuses the cached list instead
-                             # of re-running the full ensemble.
+    hour_bucket = now.hour
 
-    if not debug:
+    if not debug and user_id:
         cached = await get_cached_recommendations(user_id, occasion, hour_bucket)
         if cached is not None:
             return {**cached, "_cache": "hit"}
 
-    food_graph = await fetch_food_graph(token)
-    profile    = await fetch_user_profile(token)
+    food_graph, profile, context, user = await _fetch_user_and_context(
+        token, user_id, lat, lng, occasion
+    )
 
-    context = _build_context(now, lat, lng, occasion, profile)
-    user    = _build_user(profile, user_id, food_graph)
-
-    recently_shown    = await get_recently_shown(user_id)
-    dish_interactions = await get_dish_interactions(user_id)
+    recently_shown    = await get_recently_shown(user_id) if user_id else set()
+    dish_interactions = await get_dish_interactions(user_id) if user_id else {}
 
     # FIX 2: occasion_explicit=True whenever the caller passed an occasion
     # (i.e. the user tapped a specific tab in the UI) -> strict filtering,
@@ -254,7 +267,8 @@ async def recommend(
     )
 
     response = {
-        "user_id":         user_id,
+        "user_id":         user_id or "guest",
+        "personalized":    bool(user_id),
         "occasion":        context["occasion"],
         "occasion_strict": bool(occasion),
         "count":           len(recommendations),
@@ -262,42 +276,36 @@ async def recommend(
         "_models": model_store.status(),
     }
 
-    if not debug:
+    if not debug and user_id:
         await set_cached_recommendations(user_id, occasion, hour_bucket, response)
 
     session_id   = str(uuid.uuid4())
-    shown_dishes = [{"dish_name": r["dish_name"], "cuisine_type": r.get("cuisine_type")}
-                    for r in recommendations if r.get("dish_name")]
-    dish_names   = [d["dish_name"] for d in shown_dishes]
-    await record_shown_dishes(user_id, dish_names)
+    if user_id:
+        shown_dishes = [{"dish_name": r["dish_name"], "cuisine_type": r.get("cuisine_type")}
+                        for r in recommendations if r.get("dish_name")]
+        dish_names   = [d["dish_name"] for d in shown_dishes]
+        await record_shown_dishes(user_id, dish_names)
 
-    # Feedback loop: log this impression so it can eventually be joined
-    # against clicks/orders for retraining. Fire-and-forget — never blocks
-    # or fails the response.
-    await publish_feedback_event({
-        "event_type":  "impression",
-        "user_id":     user_id,
-        "occasion":    context["occasion"],
-        "dishes":      shown_dishes,
-    })
-
-    # Durable raw event log — see core/events.py. This is what Kafka's
-    # impression event above couldn't be: permanent (not 7-day retention)
-    # and queryable later for offline evaluation, with rank/score captured
-    # AT THE MOMENT OF SHOWING rather than recomputed after the fact.
-    await log_events_bulk([
-        {
-            "user_id":     user_id,
+        await publish_feedback_event({
             "event_type":  "impression",
-            "dish_name":   r.get("dish_name"),
-            "cuisine_type": r.get("cuisine_type"),
+            "user_id":     user_id,
             "occasion":    context["occasion"],
-            "rank":        i,
-            "score":       r.get("score"),
-            "session_id":  session_id,
-        }
-        for i, r in enumerate(recommendations) if r.get("dish_name")
-    ])
+            "dishes":      shown_dishes,
+        })
+
+        await log_events_bulk([
+            {
+                "user_id":     user_id,
+                "event_type":  "impression",
+                "dish_name":   r.get("dish_name"),
+                "cuisine_type": r.get("cuisine_type"),
+                "occasion":    context["occasion"],
+                "rank":        i,
+                "score":       r.get("score"),
+                "session_id":  session_id,
+            }
+            for i, r in enumerate(recommendations) if r.get("dish_name")
+        ])
 
     response["session_id"] = session_id
     return response
@@ -384,131 +392,206 @@ async def recommend_with_restaurants(
     lng: float                 = Query(...),
     occasion: Optional[str]    = Query(None),
     n: int                     = Query(10, ge=1, le=20),
-    current_user: dict         = Depends(get_current_user),
-    credentials                 = Depends(bearer),
+    current_user: Optional[dict] = Depends(get_optional_current_user),
 ):
     """
-    FIX 5: Combines dish recommendations with real nearby restaurants
-    (PostGIS) matched on cuisine_type — the only reliable join key we
-    have since per-restaurant menu data doesn't exist yet.
-
-    No distance cutoff — this is a fixed seeded restaurant dataset, not a
-    live delivery-radius system, so an arbitrary km cutoff only created
-    artificial scarcity unrelated to actual cuisine-match quality.
-    Distance is still computed and used to sort (nearest cuisine match
-    first), just never used to exclude.
+    Combines ranked dish recommendations with real nearby restaurants
+    joined through restaurant_menu_items so every restaurant only shows
+    dishes actually on its menu (with real per-restaurant prices) and no
+    restaurant is ever repeated. Works for both authenticated and guest users.
     """
     await ensure_dishes_loaded()
 
-    user_id = current_user["user_id"]
-    token   = credentials.credentials
+    user_id = current_user["user_id"] if current_user else None
+    token   = current_user.get("token") if current_user else None
 
-    food_graph = await fetch_food_graph(token)
-    profile    = await fetch_user_profile(token)
+    food_graph, _profile, context, user = await _fetch_user_and_context(
+        token, user_id, lat, lng, occasion
+    )
+    recently_shown    = await get_recently_shown(user_id) if user_id else set()
+    dish_interactions = await get_dish_interactions(user_id) if user_id else {}
 
-    now     = datetime.now()
-    context = _build_context(now, lat, lng, occasion, profile)
-    user    = _build_user(profile, user_id, food_graph)
+    pool_size = min(max(n * 5, 60), len(ranker_module.DISH_CANDIDATES) or 60)
+    all_recs = await run_in_threadpool(
+        get_recommendations,
+        user, context, food_graph, n=pool_size,
+        occasion_explicit=bool(occasion),
+        recently_shown=recently_shown,
+        dish_interactions=dish_interactions,
+    )
 
-    # FIX: this endpoint used to fetch exactly `n` recommendations, match
-    # each to nearby restaurants, and return whatever came back — but any
-    # dish whose cuisine has ZERO real restaurants anywhere in the dataset gets
-    # silently dropped by the frontend (it only builds a restaurant card
-    # per dish that actually has nearby_restaurants). If a user's genuine
-    # top-preference cuisine (e.g. gujarati) has little/no restaurant
-    # coverage near their current location, their top recommendations
-    # would vanish from this view entirely — while /v1/recommend/ (no
-    # restaurant matching) kept showing them correctly, producing exactly
-    # the "Home shows gujarati, Discover shows north_indian/idli instead"
-    # mismatch. Fix: over-fetch and keep expanding the candidate pool
-    # until we have `n` dishes that actually have a nearby match (or we
-    # hit a sane cap), preserving score order throughout — so among
-    # dishes that DO have real coverage, the user's true preference order
-    # still wins, instead of an arbitrary lower-affinity cuisine
-    # dominating purely because it happens to have nearby restaurants.
-    MAX_FETCH_MULTIPLIER = 4
-    fetch_n = n
-    recommendations = []
-    matched = []
-    restaurants_by_cuisine = {}
-    dish_interactions = await get_dish_interactions(user_id)
+    dish_names = [r["dish_name"] for r in all_recs if r.get("dish_name")]
+    rec_by_dish = {r["dish_name"]: r for r in all_recs if r.get("dish_name")}
+
+    restaurant_map: dict[str, dict] = {}
+    restos_by_dish: dict[str, list[dict]] = {}
 
     async with LocalSession() as db:
-        for attempt in range(MAX_FETCH_MULTIPLIER):
-            recommendations = await run_in_threadpool(
-                get_recommendations,
-                user, context, food_graph, n=fetch_n,
-                occasion_explicit=bool(occasion),
-                dish_interactions=dish_interactions,
+        if dish_names:
+            menu_rows = await db.execute(
+                text("""
+                    SELECT
+                        r.id::text AS id,
+                        r.name,
+                        r.cuisine_types,
+                        r.area,
+                        r.avg_cost_for_two,
+                        r.rating,
+                        r.delivery_enabled,
+                        r.delivery_time_min,
+                        rmi.dish_name,
+                        rmi.price,
+                        ST_Distance(
+                            r.location::geography,
+                            ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography
+                        ) / 1000 AS distance_km
+                    FROM restaurant_menu_items rmi
+                    JOIN restaurants r ON r.id = rmi.restaurant_id
+                    WHERE
+                        r.is_active = TRUE
+                        AND rmi.is_available = TRUE
+                        AND rmi.dish_name = ANY(:dish_names)
+                    ORDER BY distance_km ASC
+                """),
+                {"lat": lat, "lng": lng, "dish_names": dish_names},
             )
-            cuisines_needed = list({r["cuisine_type"] for r in recommendations
-                                     if r.get("cuisine_type") and r["cuisine_type"] not in restaurants_by_cuisine})
+            rows = [dict(row) for row in menu_rows.mappings().all()]
+        else:
+            rows = []
 
-            for cuisine in cuisines_needed:
-                result = await db.execute(
-                    text("""
-                        SELECT
-                            id, name, cuisine_types, area, avg_cost_for_two,
-                            rating, delivery_enabled, delivery_time_min,
-                            ST_Distance(
-                                location::geography,
-                                ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography
-                            ) / 1000 AS distance_km
-                        FROM restaurants
-                        WHERE
-                            is_active = TRUE
-                            AND cuisine_types ? :cuisine
-                        ORDER BY distance_km
-                        LIMIT 5
-                    """),
-                    {"lat": lat, "lng": lng, "cuisine": cuisine},
-                )
-                rows = result.mappings().all()
-                restos = [dict(r) for r in rows]
-                for r in restos:
-                    r["distance_km"] = round(float(r["distance_km"]), 2)
-                restaurants_by_cuisine[cuisine] = restos
+        # Fallback only if restaurant_menu_items has no rows at all
+        if not rows and dish_names:
+            has_any_menu = (await db.execute(
+                text("SELECT 1 FROM restaurant_menu_items LIMIT 1")
+            )).first()
+            if not has_any_menu:
+                cuisines_needed = list({r["cuisine_type"] for r in all_recs if r.get("cuisine_type")})
+                if cuisines_needed:
+                    fallback_rows = await db.execute(
+                        text("""
+                            SELECT
+                                r.id::text AS id,
+                                r.name,
+                                r.cuisine_types,
+                                r.area,
+                                r.avg_cost_for_two,
+                                r.rating,
+                                r.delivery_enabled,
+                                r.delivery_time_min,
+                                ST_Distance(
+                                    r.location::geography,
+                                    ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography
+                                ) / 1000 AS distance_km
+                            FROM restaurants r
+                            WHERE r.is_active = TRUE
+                              AND r.cuisine_types ?| :cuisines
+                            ORDER BY distance_km ASC
+                            LIMIT 40
+                        """),
+                        {"lat": lat, "lng": lng, "cuisines": cuisines_needed},
+                    )
+                    for r in fallback_rows.mappings().all():
+                        rd = dict(r)
+                        r_cuisines = rd.get("cuisine_types") or []
+                        for rec in all_recs:
+                            if rec.get("cuisine_type") in r_cuisines:
+                                rows.append({**rd, "dish_name": rec["dish_name"], "price": None})
 
-            for rec in recommendations:
-                rec["nearby_restaurants"] = restaurants_by_cuisine.get(rec.get("cuisine_type"), [])
+        for row in rows:
+            rid = str(row["id"])
+            dish_name = row["dish_name"]
+            rec = rec_by_dish.get(dish_name)
+            if not rec:
+                continue
 
-            matched = [r for r in recommendations if r["nearby_restaurants"]]
-            if len(matched) >= n or fetch_n >= len(ranker_module.DISH_CANDIDATES):
-                break
-            # Not enough dishes with real restaurant coverage yet — pull a
-            # wider candidate pool (still in original score order) and
-            # retry the match instead of returning a thin/skewed result.
-            fetch_n = min(fetch_n * 3, len(ranker_module.DISH_CANDIDATES) or fetch_n * 3)
+            dist = round(float(row["distance_km"]), 2) if row.get("distance_km") is not None else None
+            price = round(float(row["price"]), 2) if row.get("price") is not None else None
 
-    # Keep original ranking order (score-sorted), just filtered down to
-    # ones with a real nearby option — this is what actually fixes the
-    # "shows a different, lower-preference cuisine" symptom, since it's
-    # no longer "whatever happened to have coverage" but "your best
-    # matches, restricted to what's actually deliverable near you."
-    recommendations = matched[:n]
+            resto_meta = {
+                "id":                rid,
+                "name":              row["name"],
+                "cuisine_types":     row["cuisine_types"],
+                "area":              row["area"],
+                "avg_cost_for_two":  row["avg_cost_for_two"],
+                "rating":            row["rating"],
+                "delivery_enabled":  row["delivery_enabled"],
+                "delivery_time_min": row["delivery_time_min"],
+                "distance_km":       dist,
+                "price":             price,
+            }
+
+            # Per-dish nearby_restaurants (deduplicated by restaurant id)
+            dish_restos = restos_by_dish.setdefault(dish_name, [])
+            if len(dish_restos) < 5 and all(x["id"] != rid for x in dish_restos):
+                dish_restos.append(resto_meta)
+
+            # Deduplicated restaurant-primary entry with ONLY its real menu dishes
+            if rid not in restaurant_map:
+                restaurant_map[rid] = {
+                    **{k: v for k, v in resto_meta.items() if k != "price"},
+                    "dishes": [],
+                    "_seen_dishes": set(),
+                    "_best_score": rec.get("score", 0.0),
+                }
+            entry = restaurant_map[rid]
+            if dish_name not in entry["_seen_dishes"] and len(entry["dishes"]) < 6:
+                entry["_seen_dishes"].add(dish_name)
+                entry["dishes"].append({
+                    **rec,
+                    "price": price,
+                })
+                if rec.get("score", 0.0) > entry["_best_score"]:
+                    entry["_best_score"] = rec.get("score", 0.0)
+
+    recommendations = []
+    for rec in all_recs:
+        matched_restos = restos_by_dish.get(rec["dish_name"], [])
+        if matched_restos:
+            recommendations.append({
+                **rec,
+                "nearby_restaurants": matched_restos,
+            })
+        if len(recommendations) >= n:
+            break
+
+    # Sort unique restaurants by best dish score blended with proximity
+    unique_restaurants = list(restaurant_map.values())
+    for r in unique_restaurants:
+        r["dishes"].sort(key=lambda d: d.get("score", 0.0), reverse=True)
+    unique_restaurants.sort(
+        key=lambda r: (r["_best_score"] - min(r.get("distance_km") or 0.0, 20.0) * 0.01),
+        reverse=True,
+    )
+    restaurants_out = [
+        {k: v for k, v in r.items() if not k.startswith("_")}
+        for r in unique_restaurants[:n]
+    ]
 
     session_id = str(uuid.uuid4())
-    await log_events_bulk([
-        {
-            "user_id":       user_id,
-            "event_type":    "impression",
-            "dish_name":     r.get("dish_name"),
-            "cuisine_type":  r.get("cuisine_type"),
-            "restaurant_id": (r.get("nearby_restaurants") or [{}])[0].get("id"),
-            "occasion":      context["occasion"],
-            "rank":          i,
-            "score":         r.get("score"),
-            "session_id":    session_id,
-        }
-        for i, r in enumerate(recommendations) if r.get("dish_name")
-    ])
+    if user_id:
+        await log_events_bulk([
+            {
+                "user_id":       user_id,
+                "event_type":    "impression",
+                "dish_name":     r.get("dish_name"),
+                "cuisine_type":  r.get("cuisine_type"),
+                "restaurant_id": (r.get("nearby_restaurants") or [{}])[0].get("id"),
+                "occasion":      context["occasion"],
+                "rank":          i,
+                "score":         r.get("score"),
+                "session_id":    session_id,
+            }
+            for i, r in enumerate(recommendations) if r.get("dish_name")
+        ])
 
     return {
-        "user_id":         user_id,
+        "user_id":         user_id or "guest",
+        "personalized":    bool(user_id),
         "occasion":        context["occasion"],
         "occasion_strict": bool(occasion),
         "count":           len(recommendations),
         "recommendations": recommendations,
+        "restaurants":     restaurants_out,
         "session_id":      session_id,
     }
 
@@ -596,20 +679,14 @@ async def nearby_restaurants(
 @router.get("/restaurants/{restaurant_id}")
 async def get_restaurant_detail(
     restaurant_id: str,
-    current_user: dict = Depends(get_current_user),
+    current_user: Optional[dict] = Depends(get_optional_current_user),
 ):
     """
     Returns a single restaurant's details + its full menu scored and ranked
-    by the recommendation pipeline. This is the backend for the
-    restaurant-detail page (tap a restaurant card → see its ranked menu).
-
-    Dish candidates are scoped to this restaurant's real menu_items from
-    restaurant_menu_items, not the global nutrition_kb pool — this is the
-    first endpoint where price_match_score is genuinely computed from a
-    real dish price rather than a placeholder.
+    by the recommendation pipeline. Works for both authenticated and guest users.
     """
-    user_id = current_user.get("user_id")
-    token   = current_user.get("token")
+    user_id = current_user.get("user_id") if current_user else None
+    token   = current_user.get("token") if current_user else None
 
     async with LocalSession() as db:
         # Fetch restaurant details
@@ -657,7 +734,15 @@ async def get_restaurant_detail(
             """),
             {"rid": restaurant_id},
         )
-        menu_items = [dict(r) for r in menu_result.mappings().all()]
+        menu_items = []
+        for r in menu_result.mappings().all():
+            item = dict(r)
+            for key in ["calories_kcal", "protein_g", "carbs_g", "fat_g", "fiber_g"]:
+                try:
+                    item[key] = float(item[key]) if item[key] is not None else None
+                except (TypeError, ValueError):
+                    item[key] = None
+            menu_items.append(item)
 
     if not menu_items:
         return {
@@ -671,12 +756,9 @@ async def get_restaurant_detail(
     # restaurant's menu only, and each dish carries a real price from
     # restaurant_menu_items, making price_match_score a real computation
     # instead of the placeholder it is for the global pool.
-    profile    = await fetch_user_profile(token)
-    food_graph = await fetch_food_graph(token)
-
-    now     = datetime.now()
-    context = _build_context(now, None, None, None, profile)
-    user    = _build_user(profile, user_id, food_graph)
+    food_graph, _profile, context, user = await _fetch_user_and_context(
+        token, user_id, None, None, None
+    )
     # Pass avg_cost_for_two from this specific restaurant so the budget
     # midpoint in price_match_score reflects where this restaurant sits
     # price-wise, not a generic user default.

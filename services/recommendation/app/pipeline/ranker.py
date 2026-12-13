@@ -189,8 +189,15 @@ def build_feature_vector(user: dict, dish: dict,
 
 # ── Health rule-based scorer (fallback) ───────────────────────
 def rule_health_score(dish: dict, conditions: list) -> float:
-    gi       = dish.get("glycemic_index", 55) or 55
-    calories = dish.get("calories_kcal", 300) or 300
+    try:
+        gi = float(dish.get("glycemic_index") or 55)
+    except (TypeError, ValueError):
+        gi = 55.0
+    try:
+        calories = float(dish.get("calories_kcal") or 300)
+    except (TypeError, ValueError):
+        calories = 300.0
+    cuisine  = dish.get("cuisine_type", "")
 
     score = 1.0
     if "type2_diabetes" in conditions or "prediabetes" in conditions:
@@ -198,10 +205,15 @@ def rule_health_score(dish: dict, conditions: list) -> float:
             score *= 0.2
         elif gi > 55:
             score *= 0.7
+    elif gi >= 70 or cuisine == "dessert":
+        # Even without declared diabetes, high-GI dishes & desserts aren't "healthy"
+        score *= 0.45
     if "hypertension" in conditions and calories > 500:
         score *= 0.6
     if "obesity" in conditions and calories > 600:
         score *= 0.5
+    elif calories > 650:
+        score *= 0.55
     if "pcos" in conditions and gi > 65:
         score *= 0.4
     return round(score, 3)

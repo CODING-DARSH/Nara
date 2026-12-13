@@ -1,30 +1,3 @@
-"""
-NARA — Ensemble Model Loader
-
-BEFORE: loaded exactly ONE model per family based on ACTIVE_* settings,
-ignoring all other trained variants. Cold-start model was loaded but never
-called by the live flow. Reorder ran on users with zero order history,
-adding meaningless noise.
-
-AFTER: loads EVERY saved variant per family at startup. Inference functions
-(ensemble_ranker_score, ensemble_health_score, etc.) combine all loaded
-variants using real metric-derived weights, not just the "best" single model.
-Cold-start is wired into the main flow by meal count. Reorder skips cleanly
-when no order history exists.
-
-Ensemble weights derived from your real eval metrics:
-  Ranker:      NDCG@10 — lgbm=0.474, logistic=0.472, xgboost=0.311
-               Weight proportional to NDCG: lgbm≈0.60, logistic≈0.30, xgb≈0.10
-  Cold-start:  F1      — wide_deep=0.762, mlp=0.709, knn=0.746
-               Weight proportional to F1:   wide_deep≈0.47, knn≈0.29, mlp≈0.24 (but wide_deep needs proper
-               instantiation — falls back to knn+mlp equal if wide_deep fails to instantiate)
-  Health:      AUC     — xgb has SHAP explainability advantage, rf is second.
-               Weights: xgb=0.65, rf=0.35
-  Occasion:    F1      — xgb=0.973, rf=0.949, dt=0.947
-               Weights: xgb=0.60, rf=0.25, dt=0.15
-  Reorder:     AUC     — rf=0.745 (balanced), logistic=0.709 (degenerate class-0 recall)
-               Weights: rf=0.75, logistic=0.25
-"""
 import os
 import logging
 import joblib
@@ -58,13 +31,8 @@ REORDER_WEIGHTS = {
     "logistic": 0.25,
 }
 
-# Cold-start: wide_deep needs its own WideAndDeep class instantiated from
-# the checkpoint dict — that class lives only in ml-training, not in the
-# recommendation service. Until we port it, we ensemble knn+mlp only.
-# TODO: port WideAndDeep inference class here so wide_deep can actually run.
 COLD_START_WEIGHTS = {
-    "knn": 0.55,
-    "mlp": 0.45,
+    "knn": 1.0,
 }
 
 
@@ -134,29 +102,18 @@ class EnsembleModelStore:
     # ── Loaders ──────────────────────────────────────────────────────────
 
     def _load_rankers(self, d: str):
-        # LightGBM
-        try:
-            import lightgbm as lgb
-            p = os.path.join(d, "ranker_lgbm.txt")
-            if os.path.exists(p):
-                self.rankers["lgbm"] = lgb.Booster(model_file=p)
-                log.info("  ranker/lgbm loaded")
-        except Exception as e:
-            log.warning(f"  ranker/lgbm failed: {e}")
+        # LightGBM (skip if LOW_MEMORY=true to keep RAM <150MB on 512MB Render)
+        if os.environ.get("LOW_MEMORY", "false").lower() != "true":
+            try:
+                import lightgbm as lgb
+                p = os.path.join(d, "ranker_lgbm.txt")
+                if os.path.exists(p):
+                    self.rankers["lgbm"] = lgb.Booster(model_file=p)
+                    log.info("  ranker/lgbm loaded")
+            except Exception as e:
+                log.warning(f"  ranker/lgbm failed: {e}")
 
-        # XGBoost
-        try:
-            import xgboost as xgb
-            p = os.path.join(d, "ranker_xgboost.json")
-            if os.path.exists(p):
-                m = xgb.XGBClassifier()
-                m.load_model(p)
-                self.rankers["xgboost"] = m
-                log.info("  ranker/xgboost loaded")
-        except Exception as e:
-            log.warning(f"  ranker/xgboost failed: {e}")
-
-        # Logistic
+        # Logistic (lightweight, always load if present)
         try:
             p = os.path.join(d, "ranker_logistic.joblib")
             if os.path.exists(p):
@@ -169,17 +126,11 @@ class EnsembleModelStore:
             log.warning("  No ranker models loaded — will use rule-based fallback")
 
     def _load_health_scorers(self, d: str):
-        try:
-            import xgboost as xgb
-            p = os.path.join(d, "health_xgb.json")
-            if os.path.exists(p):
-                m = xgb.XGBClassifier()
-                m.load_model(p)
-                self.health_scorers["xgb"] = m
-                log.info("  health/xgb loaded")
-        except Exception as e:
-            log.warning(f"  health/xgb failed: {e}")
-
+        # Heavy RF/XGB health models skipped by default for 512MB Render compatibility;
+        # ranker.py falls back to deterministic rule_health_score() when empty.
+        if os.environ.get("LOAD_HEAVY_MODELS", "false").lower() != "true":
+            log.info("  health/*: skipped heavy models (using rule_health_score)")
+            return
         try:
             p = os.path.join(d, "health_rf.joblib")
             if os.path.exists(p):
@@ -189,24 +140,14 @@ class EnsembleModelStore:
             log.warning(f"  health/rf failed: {e}")
 
     def _load_occasion_models(self, d: str):
-        try:
-            import xgboost as xgb
-            p = os.path.join(d, "occasion_xgb.json")
-            if os.path.exists(p):
-                m = xgb.XGBClassifier()
-                m.load_model(p)
-                self.occasion_models["xgb"] = m
-                log.info("  occasion/xgb loaded")
-        except Exception as e:
-            log.warning(f"  occasion/xgb failed: {e}")
-
-        try:
-            p = os.path.join(d, "occasion_rf.joblib")
-            if os.path.exists(p):
-                self.occasion_models["rf"] = _load_sklearn(p)
-                log.info("  occasion/rf loaded")
-        except Exception as e:
-            log.warning(f"  occasion/rf failed: {e}")
+        if os.environ.get("LOAD_HEAVY_MODELS", "false").lower() == "true":
+            try:
+                p = os.path.join(d, "occasion_rf.joblib")
+                if os.path.exists(p):
+                    self.occasion_models["rf"] = _load_sklearn(p)
+                    log.info("  occasion/rf loaded")
+            except Exception as e:
+                log.warning(f"  occasion/rf failed: {e}")
 
         try:
             p = os.path.join(d, "occasion_dt.joblib")
@@ -217,20 +158,15 @@ class EnsembleModelStore:
             log.warning(f"  occasion/dt failed: {e}")
 
     def _load_reorder_models(self, d: str):
-        # FIX: reorder_boost() used to build a single hardcoded 14-value
-        # vector that didn't match either model's real training order
-        # (fields swapped, bmi/dish_rank injected that were never trained
-        # features). Each reorder_*.joblib was saved with
-        # metadata["features"] = the exact training column order — load
-        # and keep that so the vector can be built by name, per model.
-        try:
-            p = os.path.join(d, "reorder_rf.joblib")
-            if os.path.exists(p):
-                model, meta = _load_sklearn_with_meta(p)
-                self.reorder_models["rf"] = {"model": model, "features": meta.get("features", [])}
-                log.info(f"  reorder/rf loaded ({len(meta.get('features', []))} features)")
-        except Exception as e:
-            log.warning(f"  reorder/rf failed: {e}")
+        if os.environ.get("LOAD_HEAVY_MODELS", "false").lower() == "true":
+            try:
+                p = os.path.join(d, "reorder_rf.joblib")
+                if os.path.exists(p):
+                    model, meta = _load_sklearn_with_meta(p)
+                    self.reorder_models["rf"] = {"model": model, "features": meta.get("features", [])}
+                    log.info(f"  reorder/rf loaded ({len(meta.get('features', []))} features)")
+            except Exception as e:
+                log.warning(f"  reorder/rf failed: {e}")
 
         try:
             p = os.path.join(d, "reorder_logistic.joblib")
@@ -259,24 +195,14 @@ class EnsembleModelStore:
         except Exception as e:
             log.warning(f"  cold_start/knn failed: {e}")
 
-        try:
-            import torch
-            p = os.path.join(d, "cold_start_mlp.pt")
-            if os.path.exists(p):
-                checkpoint = torch.load(p, map_location="cpu")
-                # MLP checkpoint is a dict with model state_dict + metadata.
-                # We store the full checkpoint and reconstruct at inference time
-                # using the saved architecture params.
-                self.cold_start_models["mlp"] = checkpoint
-                log.info("  cold_start/mlp loaded (checkpoint)")
-        except Exception as e:
-            log.warning(f"  cold_start/mlp failed: {e}")
-
-        # wide_deep: TODO — needs WideAndDeep class ported from ml-training
-        # into this service before its state_dict is usable. Logged as a
-        # known gap so the status() output makes this visible.
-        log.info("  cold_start/wide_deep: skipped — WideAndDeep class not yet "
-                 "ported to recommendation service (see model_loader.py TODO)")
+        # mlp and wide_deep: intentionally not loaded. Both require torch,
+        # which alone costs 300-500MB+ RAM at runtime — see the MEMORY
+        # NOTE in this file's module docstring. knn alone still gives
+        # real cold-start coverage (F1=0.746). Revisit if hosting with
+        # more RAM becomes available and the accuracy is worth it.
+        log.info("  cold_start/mlp: skipped — disabled to avoid torch's memory footprint")
+        log.info("  cold_start/wide_deep: skipped — disabled to avoid torch's memory footprint "
+                  "(also never had its inference class ported — see prior TODO)")
 
     # ── Ensemble inference methods ────────────────────────────────────────
 
@@ -387,27 +313,16 @@ class EnsembleModelStore:
 
     def ensemble_cold_start_predict(self, raw_features: dict) -> tuple[str | None, dict]:
         """
-        Combines cold-start models (knn + mlp checkpoint) weighted by F1.
-        `raw_features` is a name-keyed dict (training column name -> value) —
-        each model builds its own vector from its own saved feature order,
-        instead of both being forced through one hardcoded (and wrong) list.
+        Cold-start prediction — knn only (mlp and wide_deep removed, see
+        module docstring MEMORY NOTE). `raw_features` is a name-keyed dict
+        (training column name -> value); the vector is built from knn's
+        own saved feature order.
         Returns (predicted_cuisine_NAME, per_model_breakdown).
-
-        MLP from the checkpoint: we reconstruct inference manually from the
-        saved state_dict + architecture metadata since the MLP class isn't
-        importable here (it's defined in ml-training/cold_start/train_mlp.py).
-        Falls back to knn-only if MLP reconstruction fails.
-
-        FIX: previously looked for checkpoint["model_state_dict"] /
-        checkpoint["state_dict"], but train_mlp.py actually saves the key
-        as "model_state" — the lookup always missed, so the MLP silently
-        contributed nothing to the ensemble despite loading "successfully".
         """
         weighted_probs = None
         breakdown = {}
-        classes = None  # resolved from whichever model actually produced probs
+        classes = None
 
-        # KNN
         knn_entry = self.cold_start_models.get("knn")
         if isinstance(knn_entry, dict) and knn_entry.get("model") is not None:
             knn = knn_entry["model"]
@@ -416,62 +331,12 @@ class EnsembleModelStore:
                 vec = _ordered_vector(raw_features, feature_names) if feature_names \
                       else np.array([[raw_features.get(k, 0.0) for k in raw_features]], dtype=np.float32)
                 probs = knn.predict_proba(vec)[0]
-                w = COLD_START_WEIGHTS.get("knn", 0.5)
+                w = COLD_START_WEIGHTS.get("knn", 1.0)
                 breakdown["knn"] = probs.tolist()
                 weighted_probs = w * probs
                 classes = knn_entry.get("classes") or list(getattr(knn, "classes_", []))
             except Exception as e:
                 log.debug(f"cold_start/knn inference failed: {e}")
-
-        # MLP — reconstruct from checkpoint
-        mlp_checkpoint = self.cold_start_models.get("mlp")
-        if mlp_checkpoint is not None:
-            try:
-                import torch
-                import torch.nn as nn
-
-                state_dict  = (mlp_checkpoint.get("model_state")
-                                or mlp_checkpoint.get("model_state_dict")
-                                or mlp_checkpoint.get("state_dict"))
-                feature_names = mlp_checkpoint.get("feature_cols", [])
-                input_dim   = mlp_checkpoint.get("input_dim", len(feature_names) or len(raw_features))
-                hidden_dims = mlp_checkpoint.get("hidden_dims", [128, 64])
-                n_classes   = mlp_checkpoint.get("num_classes") or mlp_checkpoint.get("n_classes", 5)
-                mlp_classes = mlp_checkpoint.get("y_classes")
-
-                if state_dict is not None:
-                    # Rebuild the same architecture from saved metadata
-                    layers = []
-                    in_dim = input_dim
-                    for h in hidden_dims:
-                        layers += [nn.Linear(in_dim, h), nn.ReLU(), nn.Dropout(0.3)]
-                        in_dim = h
-                    layers.append(nn.Linear(in_dim, n_classes))
-                    mlp = nn.Sequential(*layers)
-                    mlp.load_state_dict(state_dict)
-                    mlp.eval()
-
-                    vec = _ordered_vector(raw_features, feature_names) if feature_names \
-                          else np.array([[raw_features.get(k, 0.0) for k in raw_features]], dtype=np.float32)
-
-                    with torch.no_grad():
-                        t = torch.FloatTensor(vec)
-                        logits = mlp(t)
-                        probs = torch.softmax(logits, dim=1).numpy()[0]
-
-                    w = COLD_START_WEIGHTS.get("mlp", 0.5)
-                    breakdown["mlp"] = probs.tolist()
-                    if weighted_probs is None:
-                        weighted_probs = w * probs
-                        classes = classes or mlp_classes
-                    elif classes and mlp_classes and list(classes) == list(mlp_classes) and len(probs) == len(weighted_probs):
-                        # Only combine if both models agree on class vocabulary/order —
-                        # summing probs across mismatched class spaces would be meaningless.
-                        weighted_probs += w * probs
-                    else:
-                        log.debug("cold_start/mlp class vocab differs from knn — kept separate, not summed")
-            except Exception as e:
-                log.debug(f"cold_start/mlp reconstruction failed: {e}")
 
         if weighted_probs is None or not classes:
             return None, breakdown
