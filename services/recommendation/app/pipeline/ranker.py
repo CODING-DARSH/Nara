@@ -934,35 +934,62 @@ def get_recommendations(
 
     scored.sort(key=lambda x: x["score"], reverse=True)
 
-    # Diversity pass: avoid returning near-duplicate cuisine clusters in
-    # the top N every single call (e.g. 5 different rice dishes back to
-    # back). Greedily pick highest scoring dish per cuisine first, then
-    # backfill remaining slots by score.
-    diversified = _diversify(scored, n)
+    # Diversity + Exploration pass:
+    # 1. Cap any single cuisine so one logged meal never floods the list.
+    # 2. Reserve exploration slots for health-compliant dishes from unseen
+    #    cuisines (multi-armed bandit style exploration).
+    max_per_cuisine = 2 if n <= 20 else max(3, n // 5)
+    explore_slots   = max(1, n // 5) if n >= 5 else 0
+    diversified = _diversify(scored, n, max_per_cuisine=max_per_cuisine, explore_slots=explore_slots)
     return diversified
 
 
-def _diversify(scored: list, n: int, max_per_cuisine: int = 2) -> list:
+def _diversify(scored: list, n: int, max_per_cuisine: int = 2, explore_slots: int = 2) -> list:
     """
-    Greedy diversity selection: cap how many dishes from the same cuisine
-    can appear in the final list, so recommendations don't feel like the
-    same 2-3 dishes reshuffled every time you ask.
+    Exploit + Explore diversity selection:
+      - Exploit: pick top-scoring dishes up to `n - explore_slots`, capped at
+        `max_per_cuisine` per cuisine so one favorite doesn't flood the list.
+      - Explore: fill `explore_slots` with health-compliant dishes from
+        cuisines not yet represented in the exploit set (lightly shuffled
+        among top-scoring candidates per unseen cuisine).
+      - Backfill any remaining slots by score.
     """
     result = []
     cuisine_counts = {}
+    exploit_limit = max(1, n - explore_slots) if explore_slots > 0 and n > explore_slots else n
 
     for item in scored:
-        if len(result) >= n:
+        if len(result) >= exploit_limit:
             break
         cuisine = item.get("cuisine_type", "unknown")
-        count   = cuisine_counts.get(cuisine, 0)
-        if count < max_per_cuisine:
+        if cuisine_counts.get(cuisine, 0) < max_per_cuisine:
             result.append(item)
-            cuisine_counts[cuisine] = count + 1
+            cuisine_counts[cuisine] = cuisine_counts.get(cuisine, 0) + 1
 
-    # Backfill if diversity cap left us short (small candidate pools)
+    # Exploration slots: surface healthy dishes from cuisines not yet shown
+    if explore_slots > 0 and len(result) < n:
+        seen_dishes = {r.get("dish_name") for r in result}
+        unseen_healthy = [
+            s for s in scored
+            if s.get("dish_name") not in seen_dishes
+            and s.get("cuisine_type", "unknown") not in cuisine_counts
+            and s.get("health_compliant")
+        ]
+        # Pick from top-half of unseen healthy candidates with light randomness
+        pool = unseen_healthy[: max(explore_slots * 4, 8)]
+        if pool:
+            picks = random.sample(pool, min(explore_slots, len(pool)))
+            for p in picks:
+                if len(result) >= n:
+                    break
+                result.append(p)
+                c = p.get("cuisine_type", "unknown")
+                cuisine_counts[c] = cuisine_counts.get(c, 0) + 1
+
+    # Backfill if still short (small candidate pools)
     if len(result) < n:
-        remaining = [s for s in scored if s not in result]
+        seen_dishes = {r.get("dish_name") for r in result}
+        remaining = [s for s in scored if s.get("dish_name") not in seen_dishes]
         result.extend(remaining[: n - len(result)])
 
     return result
