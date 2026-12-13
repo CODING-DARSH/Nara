@@ -27,11 +27,10 @@ import structlog
 from uuid import UUID
 
 from redis.asyncio import Redis
-import redis.asyncio as aioredis
 
 from app.core.config import get_settings
 from app.core.database import NeonSession
-from app.core.redis import get_redis
+from app.core.redis import invalidate_user_caches
 from app.core.redis_streams import consume_loop
 from app.models.intelligence import FoodGraph
 from sqlalchemy import select
@@ -58,33 +57,6 @@ FEEDBACK_STREAM = "recommendation.feedback"
 CONSUMER_GROUP = "feedback-update-workers"
 
 _RECONNECT_BACKOFF_SECONDS = [2, 5, 10, 20, 30]
-
-# Recommendation service caches scored recs on a *different* Redis DB index
-# (db 1) than user-intelligence (db 0) — same server/credentials, separate
-# namespace. Without also invalidating there, a click/order wouldn't be
-# reflected in recommendations for up to RECS_CACHE_TTL_SECONDS (10 min).
-# Building a full second Redis client just for this one cross-service
-# invalidation; if this pattern grows, it should become a shared cache
-# util instead of living in two services.
-async def _invalidate_recs_cache(user_id: str):
-    """
-    Invalidates recommendation-service's scored-recs cache so a click/
-    order is reflected on the next request instead of waiting for TTL.
-
-    Previously this connected to a *different* Redis DB index (db 1)
-    than user-intelligence's own cache (db 0) — a leftover from when
-    each service ran its own local Redis container with per-service DB
-    splitting. Now that everything shares one Upstash REDIS_URL (no
-    local per-service DB index), both caches live in the same logical
-    Redis instance — reuse the same client/URL directly.
-    """
-    try:
-        client = aioredis.from_url(settings.redis_url, encoding="utf-8", decode_responses=True)
-        async for key in client.scan_iter(match=f"recs:{user_id}:*"):
-            await client.delete(key)
-        await client.aclose()
-    except Exception as e:
-        log.debug("feedback_worker.recs_cache_invalidate_failed", error=str(e))
 
 
 async def apply_feedback(user_id: UUID, cuisine_type: str, action: str):
@@ -123,10 +95,7 @@ async def apply_feedback(user_id: UUID, cuisine_type: str, action: str):
     # the next /food-graph read reflects it) and recommendation's scored-
     # recs cache (so the next /v1/recommend/ call re-ranks with it instead
     # of serving a stale cached list).
-    redis = await get_redis()
-    await redis.delete(f"foodgraph:{user_id}")
-    await redis.delete(f"insights:{user_id}")
-    await _invalidate_recs_cache(str(user_id))
+    await invalidate_user_caches(str(user_id), include_foodgraph=True)
 
 
 async def run_worker():

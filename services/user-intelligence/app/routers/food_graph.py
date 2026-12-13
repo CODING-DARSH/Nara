@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_neon_db
-from app.core.redis import get_redis
+from app.core.redis import get_redis, invalidate_user_caches
 from app.dependencies.auth import CurrentUserId
 from app.models.intelligence import FoodGraph, UserHealthProfile
 from app.schemas.intelligence import FoodGraphResponse, InsightResponse, NutritionalGap
@@ -25,24 +25,20 @@ async def get_food_graph(
     Checks Redis cache first — cache hit returns in <5ms.
     Cache miss recomputes from food_events table.
     """
-    redis = await get_redis()
     cache_key = f"foodgraph:{current_user_id}"
 
-    # Try cache first
-    cached = await redis.get(cache_key)
-    if cached:
-        data = json.loads(cached)
-        try:
-            return FoodGraphResponse(**data)
-        except Exception:
-            # Cached entry predates a schema change (e.g. total_meals_pending
-            # added after this was cached) and is missing a now-required
-            # field. Don't crash the request over a stale cache — drop it
-            # and fall through to a fresh DB read/recompute below. This is
-            # exactly the failure mode that hit total_meals_pending here;
-            # this guard means future schema additions degrade gracefully
-            # instead of 500ing every cached user until TTL expiry.
-            await redis.delete(cache_key)
+    # Try cache first (gracefully fall back to DB if Redis is unavailable)
+    try:
+        redis = await get_redis()
+        cached = await redis.get(cache_key)
+        if cached:
+            data = json.loads(cached)
+            try:
+                return FoodGraphResponse(**data)
+            except Exception:
+                await redis.delete(cache_key)
+    except Exception:
+        redis = None
 
     # Cache miss — fetch or compute
     result = await db.execute(
@@ -85,10 +81,14 @@ async def get_food_graph(
         last_computed_at=graph.last_computed_at,
     )
 
-    # Cache it
-    from app.core.config import get_settings
-    settings = get_settings()
-    await redis.setex(cache_key, settings.food_graph_cache_ttl, response.model_dump_json())
+    # Cache it (best-effort)
+    try:
+        if redis:
+            from app.core.config import get_settings
+            settings = get_settings()
+            await redis.setex(cache_key, settings.food_graph_cache_ttl, response.model_dump_json())
+    except Exception:
+        pass
 
     return response
 
@@ -207,9 +207,8 @@ async def recompute_food_graph(
     current_user_id: CurrentUserId,
     db: AsyncSession = Depends(get_neon_db),
 ):
-    """Force recompute food graph from raw food events. Invalidates cache."""
-    redis = await get_redis()
-    await redis.delete(f"foodgraph:{current_user_id}")
+    """Force recompute food graph from raw food events. Invalidates caches."""
+    await invalidate_user_caches(str(current_user_id), include_foodgraph=True)
 
     graph = await compute_food_graph(current_user_id, db)
     if not graph:

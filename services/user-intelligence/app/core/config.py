@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     # JWT — same secret as auth service for token validation
     jwt_secret_key: str
     jwt_algorithm: str = "HS256"
+    cors_origins: str = "*"
 
     # Food graph cache TTL seconds
     food_graph_cache_ttl: int = 900       # 15 minutes

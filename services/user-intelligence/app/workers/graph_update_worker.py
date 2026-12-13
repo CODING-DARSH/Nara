@@ -12,7 +12,7 @@ from redis.asyncio import Redis
 
 from app.core.config import get_settings
 from app.core.database import NeonSession
-from app.core.redis import get_redis
+from app.core.redis import invalidate_user_caches
 from app.core.redis_streams import consume_loop
 from app.workers.graph_computer import compute_food_graph
 
@@ -29,10 +29,8 @@ async def process_enriched_event(user_id: UUID):
     """Recompute food graph for user and invalidate cache."""
     async with NeonSession() as db:
         try:
-            # Invalidate cache first
-            redis = await get_redis()
-            await redis.delete(f"foodgraph:{user_id}")
-            await redis.delete(f"insights:{user_id}")
+            # Invalidate caches first (foodgraph, insights, and scored recs)
+            await invalidate_user_caches(str(user_id), include_foodgraph=True)
 
             # Recompute
             graph = await compute_food_graph(user_id, db)

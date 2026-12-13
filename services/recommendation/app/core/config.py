@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     # ── JWT ───────────────────────────────────────────────────
     jwt_secret_key: str
     jwt_algorithm: str = "HS256"
+    cors_origins: str = "*"
 
     # ── Models dir ────────────────────────────────────────────
     models_dir: str = os.environ.get(
